@@ -9,9 +9,34 @@ pub struct IdentityStore {
     path: PathBuf,
 }
 
+/// The keypair in [bytes] (libp2p protobuf encoding, as
+/// [Keypair::to_protobuf_encoding] writes it).
+pub fn keypair_from_bytes(bytes: &[u8]) -> Result<Keypair> {
+    Keypair::from_protobuf_encoding(bytes)
+        .map_err(|e| CoreError::Unknown(e.to_string()).into())
+}
+
+/// A new Ed25519 identity, protobuf-encoded.
+pub fn new_identity_bytes() -> Result<Vec<u8>> {
+    Keypair::generate_ed25519()
+        .to_protobuf_encoding()
+        .map_err(|e| CoreError::Unknown(e.to_string()).into())
+}
+
 impl IdentityStore {
     pub fn new(path: PathBuf) -> Self {
         Self { path }
+    }
+
+    /// The key file's bytes when it exists and holds a valid keypair; None
+    /// when there is no file. Never creates one.
+    pub fn read_existing(&self) -> Result<Option<Vec<u8>>> {
+        if !self.path.exists() {
+            return Ok(None);
+        }
+        let bytes = fs::read(&self.path).context("Failed to read identity file")?;
+        keypair_from_bytes(&bytes)?;
+        Ok(Some(bytes))
     }
 
     pub fn load_or_generate(&self) -> Result<Keypair> {

@@ -16,6 +16,7 @@ use libp2p::{
     relay,
     request_response::{self, OutboundRequestId},
     swarm::SwarmEvent,
+    identity::Keypair,
     Multiaddr, PeerId, Swarm,
 };
 #[cfg(feature = "lancedb")]
@@ -316,6 +317,8 @@ pub struct NodeService {
 }
 
 impl NodeService {
+    /// A node whose identity lives in a key file at [identity_path]
+    /// (created on first run). Its chat history sits next to that file.
     pub async fn new(
         identity_path: PathBuf,
         command_rx: mpsc::Receiver<NodeCommand>,
@@ -325,14 +328,44 @@ impl NodeService {
         data_dir: Option<PathBuf>,
         injected_vector_store: Option<Arc<dyn VectorStore>>, // Added for SQLCipher
     ) -> Result<Self> {
-        info!("NodeService: Initializing...");
-        info!("NodeService: Selected Model: {}", model_id);
-
         let identity_store = IdentityStore::new(identity_path.clone());
         info!("NodeService: Loading/Generating identity...");
         let keypair = identity_store
             .load_or_generate()
             .context("Failed to load identity")?;
+        let state_dir = identity_path
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self::new_with_keypair(
+            keypair,
+            state_dir,
+            command_rx,
+            model_id,
+            ai_endpoint,
+            bootstrap_peers,
+            data_dir,
+            injected_vector_store,
+        )
+        .await
+    }
+
+    /// A node with an identity the embedding app keeps itself (e.g. in the
+    /// platform keychain), so no private key file is written. [state_dir]
+    /// holds the node's chat history.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn new_with_keypair(
+        keypair: Keypair,
+        state_dir: PathBuf,
+        command_rx: mpsc::Receiver<NodeCommand>,
+        model_id: String,
+        ai_endpoint: Option<String>,
+        bootstrap_peers: Vec<libp2p::Multiaddr>,
+        data_dir: Option<PathBuf>,
+        injected_vector_store: Option<Arc<dyn VectorStore>>,
+    ) -> Result<Self> {
+        info!("NodeService: Initializing...");
+        info!("NodeService: Selected Model: {}", model_id);
         info!("NodeService: Identity loaded.");
 
         info!("NodeService: Building Swarm (SAFE MODE)...");
@@ -484,10 +517,7 @@ impl NodeService {
 
         // Load Chat History
         info!("NodeService: Loading Chat History...");
-        let history_path = identity_path
-            .parent()
-            .unwrap_or(&PathBuf::from("."))
-            .join("chat_history.json");
+        let history_path = state_dir.join("chat_history.json");
         let chat_history =
             ChatHistory::load_from_file(&history_path).unwrap_or_else(|_| ChatHistory::new(10));
 

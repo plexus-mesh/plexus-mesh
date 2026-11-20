@@ -6,7 +6,7 @@ pub mod swarm;
 pub mod swarm_behaviour;
 pub use crdt::MeshState;
 
-pub use identity::IdentityStore;
+pub use identity::{keypair_from_bytes, new_identity_bytes, IdentityStore};
 pub use node_service::{
     NegotiationQuery, NodeCommand, NodeService, NodeStatus, ReconcileQuery, SystemCapabilities,
 };
