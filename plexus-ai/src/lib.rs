@@ -1,3 +1,4 @@
+mod embedder_pin;
 mod engine;
 #[cfg(feature = "lancedb")]
 mod lance_store;

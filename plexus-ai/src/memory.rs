@@ -12,7 +12,7 @@ use crate::VectorStore;
 use std::convert::TryInto; // For payload conversion
 use std::path::PathBuf;
 
-const BERT_REPO: &str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2";
+use crate::embedder_pin::{self, BERT_REPO, BERT_REVISION};
 
 pub struct BertEmbedder {
     model: Arc<Mutex<Option<BertModel>>>,
@@ -44,7 +44,7 @@ impl BertEmbedder {
         }
         *loading_guard = true;
 
-        // --- Strategy: Try LOCAL files first (pre-downloaded by Dart), then fallback to HF ---
+        // --- Strategy: Try LOCAL files first (e.g. bundled), else the hf-hub cache / a pinned download ---
         let (config_path, tokenizer_path, weights_path) = if let Some(ref dir) = self.data_dir {
             let embedder_dir = dir.join("embedder");
             let local_config = embedder_dir.join("config.json");
@@ -77,6 +77,18 @@ impl BertEmbedder {
                 }
             }
         };
+
+        // --- Refuse files that are not the pinned revision ---
+        for (path, pin) in [
+            (&config_path, &embedder_pin::CONFIG),
+            (&tokenizer_path, &embedder_pin::TOKENIZER),
+            (&weights_path, &embedder_pin::WEIGHTS),
+        ] {
+            if let Err(e) = embedder_pin::verify_pinned(path, pin) {
+                *loading_guard = false;
+                return Err(e);
+            }
+        }
 
         // --- Load model from resolved paths ---
         let config_str = std::fs::read_to_string(&config_path).map_err(|e| {
@@ -124,9 +136,12 @@ impl BertEmbedder {
         Ok(())
     }
 
-    /// Fallback: Download model files from HuggingFace (works on non-sandboxed environments)
+    /// Fallback: download the model files from Hugging Face at the pinned
+    /// commit ([`BERT_REVISION`]); the caller verifies each file's SHA-256
+    /// before loading. This is the only network call of the embedder: three
+    /// HTTPS GETs to huggingface.co, no user data (see `embedder_pin`).
     async fn download_from_hf(&self) -> Result<(PathBuf, PathBuf, PathBuf)> {
-        println!("Downloading Embedding Model ({})...", BERT_REPO);
+        println!("Downloading Embedding Model ({BERT_REPO}@{BERT_REVISION})...");
         let mut builder = hf_hub::api::tokio::ApiBuilder::new();
         if let Some(ref dir) = self.data_dir {
             builder = builder.with_cache_dir(dir.clone());
@@ -135,7 +150,11 @@ impl BertEmbedder {
         let api = builder
             .build()
             .map_err(|e| E::msg(format!("Failed to init HF API: {}", e)))?;
-        let repo = api.repo(Repo::new(BERT_REPO.to_string(), RepoType::Model));
+        let repo = api.repo(Repo::with_revision(
+            BERT_REPO.to_string(),
+            RepoType::Model,
+            BERT_REVISION.to_string(),
+        ));
 
         let config_path = repo
             .get("config.json")
